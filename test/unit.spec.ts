@@ -53,3 +53,22 @@ describe('regras puras', () => {
     expect(permissionsOf('STOCK')).toEqual(['stock.view', 'stock.manage']);
   });
 });
+
+describe('corsMatchers', () => {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { corsMatchers } = require('../src/app.factory');
+  const test = (list: string[], origin: string) =>
+    corsMatchers(list).some((m: string | RegExp) => (typeof m === 'string' ? m === origin : m.test(origin)));
+
+  it('aceita origem exata e remove barra final da configuração', () => {
+    expect(test(['https://mimo.vercel.app/'], 'https://mimo.vercel.app')).toBe(true);
+    expect(test(['https://mimo.vercel.app'], 'https://outro.vercel.app')).toBe(false);
+  });
+
+  it('coringa casa só um trecho do host, sem ponto', () => {
+    const list = ['https://mimo-shake-frontend-*-tiagopalmeiras-projects.vercel.app'];
+    expect(test(list, 'https://mimo-shake-frontend-3cb6rkgqj-tiagopalmeiras-projects.vercel.app')).toBe(true);
+    expect(test(list, 'https://mimo-shake-frontend-x.evil.com-tiagopalmeiras-projects.vercel.app')).toBe(false);
+    expect(test(list, 'https://evil.com/mimo-shake-frontend-a-tiagopalmeiras-projects.vercel.app')).toBe(false);
+  });
+});

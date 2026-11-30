@@ -6,6 +6,23 @@ import helmet from 'helmet';
 import { AppModule } from './app.module';
 import { config } from './config';
 
+/**
+ * CORS_ORIGIN aceita origens exatas e coringa `*` dentro do host, ex.:
+ * `https://mimo-shake-frontend-*-tiagopalmeiras-projects.vercel.app` (previews da Vercel).
+ * O `*` casa apenas letras, números e hífen — nunca ponto, barra ou dois-pontos.
+ */
+export function corsMatchers(origins: string[]): (string | RegExp)[] {
+  return origins.map((o) => {
+    const clean = o.replace(/\/+$/, '');
+    if (!clean.includes('*')) return clean;
+    const pattern = clean
+      .split('*')
+      .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+      .join('[a-z0-9-]+');
+    return new RegExp(`^${pattern}$`, 'i');
+  });
+}
+
 /** Cria e configura a aplicação (usado pelo main e pelos testes). */
 export async function createApp(options: { logger?: false } = {}): Promise<INestApplication> {
   const cfg = config();
@@ -22,7 +39,7 @@ export async function createApp(options: { logger?: false } = {}): Promise<INest
     Logger.warn('CORS_ORIGIN não definido: requisições de navegador de outras origens serão bloqueadas.', 'Bootstrap');
   }
   app.enableCors({
-    origin: cfg.corsOrigins.length ? cfg.corsOrigins : false,
+    origin: cfg.corsOrigins.length ? corsMatchers(cfg.corsOrigins) : false,
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization'],
