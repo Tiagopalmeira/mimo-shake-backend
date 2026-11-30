@@ -1,0 +1,11 @@
+process.env.NODE_ENV = 'test';
+process.env.JWT_ACCESS_SECRET = 'test-access-secret';
+process.env.JWT_REFRESH_SECRET = 'test-refresh-secret';
+process.env.CORS_ORIGIN = 'http://localhost:5173';
+process.env.LOGIN_RATE_LIMIT = '1000';
+process.env.SYNC_RATE_LIMIT = '1000';
+process.env.ADMIN_NAME = 'Dona Mimo';
+process.env.ADMIN_EMAIL = 'admin@mimo.test';
+process.env.ADMIN_PASSWORD = 'senha-admin-123';
+process.env.ADMIN_PIN = '1234';
+process.env.SKIP_BOOTSTRAP = '1';
