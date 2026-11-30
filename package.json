@@ -16,7 +16,8 @@
     "seed": "tsc -p tsconfig.build.json && node dist/seed.js",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate deploy",
-    "postinstall": "prisma generate"
+    "postinstall": "prisma generate",
+    "db:reset": "tsc -p tsconfig.build.json && node dist/reset-data.js"
   },
   "prisma": {
     "seed": "node dist/seed.js"

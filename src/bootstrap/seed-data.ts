@@ -17,12 +17,19 @@ const DEFAULT_SETTINGS = {
 
 /**
  * Inicialização idempotente: configurações padrão, administrador (só se não houver usuários)
- * e catálogo inicial (só se o catálogo estiver vazio).
+ * e catálogo de exemplo — só na PRIMEIRA instalação (banco sem usuários) ou com `forceCatalog`
+ * (`npm run seed`). Assim, depois de um `db:reset` o catálogo continua vazio até o dono cadastrar.
  */
-export async function bootstrapDatabase(prisma: PrismaClient, env: NodeJS.ProcessEnv, logger: Logger): Promise<void> {
+export async function bootstrapDatabase(
+  prisma: PrismaClient,
+  env: NodeJS.ProcessEnv,
+  logger: Logger,
+  options: { forceCatalog?: boolean } = {},
+): Promise<void> {
   await prisma.settings.upsert({ where: { id: 1 }, create: { id: 1, ...DEFAULT_SETTINGS }, update: {} });
 
-  if ((await prisma.user.count()) === 0) {
+  const firstInstall = (await prisma.user.count()) === 0;
+  if (firstInstall) {
     const email = env.ADMIN_EMAIL?.trim().toLowerCase();
     const password = env.ADMIN_PASSWORD;
     if (!email || !password) {
@@ -47,7 +54,7 @@ export async function bootstrapDatabase(prisma: PrismaClient, env: NodeJS.Proces
   }
 
   const [products, categories] = await Promise.all([prisma.product.count(), prisma.category.count()]);
-  if (products === 0 && categories === 0) {
+  if (products === 0 && categories === 0 && (firstInstall || options.forceCatalog)) {
     await seedCatalog(prisma);
     logger.log('Catálogo inicial criado.');
   }
