@@ -4,14 +4,17 @@ import { z } from 'zod';
 import { AuditService } from '../audit/audit.service';
 import { AuthUser, CurrentUser, RequirePermissions } from '../auth/auth.decorators';
 import { hashPassword } from '../auth/auth.service';
-import { badRequest, conflict, notFound } from '../common/errors';
+import { badRequest, conflict, forbidden, notFound } from '../common/errors';
 import { createPinVerifier } from '../common/pin';
 import { UuidPipe, ZodPipe } from '../common/zod';
 import { isUniqueViolation, PrismaService } from '../prisma/prisma.service';
 import { toUserDto } from './user.dto';
 
 const zPin = z.string().regex(/^\d{4,6}$/, 'PIN deve ter de 4 a 6 dígitos');
-const zPassword = z.string().min(6).max(200);
+const zPassword = z
+  .string()
+  .max(200)
+  .refine((v) => v.length >= 8, 'a senha deve ter ao menos 8 caracteres');
 const zRole = z.nativeEnum(Role);
 
 const createSchema = z.object({
@@ -50,6 +53,8 @@ export class UsersService {
   }
 
   async create(input: z.infer<typeof createSchema>, actor: AuthUser) {
+    if (input.role === 'ADMIN' && actor.role !== 'ADMIN')
+      throw forbidden('Somente um administrador pode criar usuários administradores.', 'ADMIN_ONLY');
     try {
       const user = await this.prisma.user.create({
         data: {
@@ -72,10 +77,18 @@ export class UsersService {
   async update(id: string, input: z.infer<typeof updateSchema>, actor: AuthUser) {
     const current = await this.prisma.user.findUnique({ where: { id } });
     if (!current) throw notFound('Usuário não encontrado.');
-    if (id === actor.id && input.active === false) throw badRequest('Você não pode desativar o próprio usuário.', 'SELF_DEACTIVATE');
-    if (id === actor.id && input.role && input.role !== current.role && current.role === 'ADMIN')
-      throw badRequest('Você não pode alterar o próprio perfil de administrador.', 'SELF_ROLE_CHANGE');
-    if (current.role === 'ADMIN' && ((input.role && input.role !== 'ADMIN') || input.active === false)) {
+    const actorIsAdmin = actor.role === 'ADMIN';
+    const roleChanging = input.role !== undefined && input.role !== current.role;
+    if (id === actor.id && input.active === false)
+      throw forbidden('Você não pode desativar o próprio usuário.', 'SELF_DEACTIVATE');
+    if (id === actor.id && roleChanging) throw forbidden('Você não pode alterar o próprio perfil.', 'SELF_ROLE_CHANGE');
+    if (!actorIsAdmin) {
+      if (current.role === 'ADMIN')
+        throw forbidden('Somente um administrador pode alterar dados de um administrador.', 'ADMIN_ONLY');
+      if (input.role === 'ADMIN')
+        throw forbidden('Somente um administrador pode conceder o perfil de administrador.', 'ADMIN_ONLY');
+    }
+    if (current.role === 'ADMIN' && current.active && ((roleChanging && input.role !== 'ADMIN') || input.active === false)) {
       const admins = await this.prisma.user.count({ where: { role: 'ADMIN', active: true, id: { not: id } } });
       if (admins === 0) throw badRequest('É necessário manter ao menos um administrador ativo.', 'LAST_ADMIN');
     }

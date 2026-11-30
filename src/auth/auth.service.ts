@@ -13,6 +13,8 @@ import { AccessPayload } from './jwt-auth.guard';
 export { hashPassword, verifyPassword };
 
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
+/** Janela em que reapresentar o refresh token anterior (resposta perdida) continua a cadeia em vez de revogar tudo. */
+export const REFRESH_REUSE_GRACE_MS = 3 * 60_000;
 
 export function toDeviceDto(d: Device) {
   return {
@@ -78,20 +80,30 @@ export class AuthService {
     const stored = await this.prisma.refreshToken.findUnique({ where: { tokenHash } });
     if (!stored) throw unauthorized('Sessão expirada. Faça login novamente.', 'REFRESH_INVALID');
 
+    let current = stored;
     if (stored.revokedAt) {
-      // Reuso de token já rotacionado: possível roubo — revoga a família (usuário + dispositivo).
-      await this.prisma.refreshToken.updateMany({
-        where: { userId: stored.userId, deviceId: stored.deviceId, revokedAt: null },
-        data: { revokedAt: new Date() },
-      });
-      throw unauthorized('Sessão inválida. Faça login novamente.', 'REFRESH_REUSED');
+      // A resposta da rotação anterior pode ter se perdido (rede caiu / timeout no meio do refresh) e o
+      // navegador ficou com o cookie antigo. Dentro de uma janela curta, se o sucessor ainda não foi usado,
+      // segue a cadeia a partir dele em vez de tratar como roubo — senão o operador seria deslogado à toa.
+      const recent = !!stored.replacedById && Date.now() - stored.revokedAt.getTime() <= REFRESH_REUSE_GRACE_MS;
+      const successor = recent ? await this.prisma.refreshToken.findUnique({ where: { id: stored.replacedById! } }) : null;
+      if (successor && !successor.revokedAt && successor.expiresAt.getTime() >= Date.now()) {
+        current = successor;
+      } else {
+        // Reuso de token já rotacionado: possível roubo — revoga a família (usuário + dispositivo).
+        await this.prisma.refreshToken.updateMany({
+          where: { userId: stored.userId, deviceId: stored.deviceId, revokedAt: null },
+          data: { revokedAt: new Date() },
+        });
+        throw unauthorized('Sessão inválida. Faça login novamente.', 'REFRESH_REUSED');
+      }
     }
-    if (stored.expiresAt.getTime() < Date.now()) throw unauthorized('Sessão expirada. Faça login novamente.', 'REFRESH_EXPIRED');
+    if (current.expiresAt.getTime() < Date.now()) throw unauthorized('Sessão expirada. Faça login novamente.', 'REFRESH_EXPIRED');
 
-    const user = await this.prisma.user.findUnique({ where: { id: stored.userId } });
+    const user = await this.prisma.user.findUnique({ where: { id: current.userId } });
     if (!user || !user.active) throw unauthorized('Usuário inativo.', 'USER_INACTIVE');
-    if (stored.deviceId) {
-      const device = await this.prisma.device.findUnique({ where: { id: stored.deviceId } });
+    if (current.deviceId) {
+      const device = await this.prisma.device.findUnique({ where: { id: current.deviceId } });
       if (!device || device.status === 'REVOKED') throw forbidden('Este dispositivo foi revogado.', 'DEVICE_REVOKED');
     }
 
@@ -100,15 +112,15 @@ export class AuthService {
     const newId = randomUUID();
     const rotated = await this.prisma.$transaction(async (tx) => {
       const r = await tx.refreshToken.updateMany({
-        where: { id: stored.id, revokedAt: null },
+        where: { id: current.id, revokedAt: null },
         data: { revokedAt: new Date(), replacedById: newId },
       });
       if (r.count === 0) return false;
       await tx.refreshToken.create({
         data: {
           id: newId,
-          userId: stored.userId,
-          deviceId: stored.deviceId,
+          userId: current.userId,
+          deviceId: current.deviceId,
           tokenHash: sha256(newRaw),
           expiresAt: this.refreshExpiry(),
         },
@@ -119,7 +131,7 @@ export class AuthService {
 
     return {
       refreshToken: newRaw,
-      body: { accessToken: await this.signAccess(user.id, stored.deviceId), user: toUserDto(user) },
+      body: { accessToken: await this.signAccess(user.id, current.deviceId), user: toUserDto(user) },
     };
   }
 

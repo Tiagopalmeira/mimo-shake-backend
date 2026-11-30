@@ -10,6 +10,7 @@ import {
   allocateProportionally,
   costMilliCents,
   formatBRL,
+  formatPct,
   milliToCents,
   qtyLabel,
   roundHalfUpDiv,
@@ -415,7 +416,7 @@ export class SalesService {
       await createConflict(tx, {
         type: 'DISCOUNT_WITHOUT_APPROVAL',
         title: `Desconto sem aprovação na venda ${number}`,
-        description: `Desconto de ${formatBRL(p.discountCents)} (${percent}%) acima do limite de ${settings.discountApprovalPercent}% sem aprovação válida de gerente.`,
+        description: `Desconto de ${formatBRL(p.discountCents)} (${formatPct(percent)}) acima do limite de ${formatPct(settings.discountApprovalPercent)} sem aprovação válida de gerente.`,
         data: {
           saleId: p.saleId,
           saleNumber: number,

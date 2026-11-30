@@ -69,3 +69,13 @@ export function qtyLabel(qty: number, unit: Unit): string {
   if (unit === 'ML') return `${fmt(qty / 1000, 2)} L`;
   return `${fmt(qty, 0)} un`;
 }
+
+/** Número no formato pt-BR (vírgula decimal, ponto de milhar). */
+export function formatNumber(v: number, maxDecimals = 1): string {
+  return v.toLocaleString('pt-BR', { minimumFractionDigits: 0, maximumFractionDigits: maxDecimals });
+}
+
+/** Percentual em pt-BR: 65.8 → "65,8%". */
+export function formatPct(v: number, maxDecimals = 1): string {
+  return `${formatNumber(v, maxDecimals)}%`;
+}

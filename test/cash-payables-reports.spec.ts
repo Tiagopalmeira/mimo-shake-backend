@@ -128,6 +128,7 @@ describe('Caixa, contas a pagar e relatórios', () => {
         expensesPaidCents: expect.any(Number),
         cashDiffCents: expect.any(Number),
         revenueChangePct: expect.any(Number),
+        previousRevenueCents: expect.any(Number),
       });
       expect(b.kpis.salesCount).toBeGreaterThanOrEqual(3);
       expect(b.kpis.expensesPaidCents).toBe(3483);
@@ -174,7 +175,14 @@ describe('Caixa, contas a pagar e relatórios', () => {
     expect(d.payments).toHaveLength(4);
     expect(Array.isArray(d.toBuy)).toBe(true);
     expect(d.toBuy.length).toBeGreaterThan(0);
-    expect(d.toBuy[0]).toEqual({ productId: expect.any(String), name: expect.any(String), quantityLabel: expect.any(String), daysLeft: expect.anything() });
+    expect(d.toBuy[0]).toEqual({
+      productId: expect.any(String),
+      name: expect.any(String),
+      quantityLabel: expect.any(String),
+      daysLeft: expect.anything(),
+      stockQuantity: expect.any(Number),
+      stockLabel: expect.any(String),
+    });
 
     // CASHIER não acessa relatórios
     const cashier = await login(ctx, 'caio@mimo.test', 'senha-caio-1');

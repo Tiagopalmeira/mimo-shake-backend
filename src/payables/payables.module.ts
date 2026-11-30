@@ -37,7 +37,12 @@ const paymentSchema = z.object({
   feesCents: zCents.default(0),
   method: z.nativeEnum(PayableMethod),
   paidAt: z.string().datetime({ offset: true }).optional().nullable(),
+  /** Só para `CASH` ("Dinheiro do caixa"): sessão aberta de onde sai o dinheiro. Sem ela, usa a sessão aberta do aparelho. */
+  sessionId: z.string().uuid().optional().nullable(),
 });
+
+export const NO_OPEN_CASH_MESSAGE =
+  'Para pagar com dinheiro do caixa é preciso ter um caixa aberto neste aparelho. Abra o caixa ou escolha outra forma de pagamento.';
 
 const listQuery = z.object({ filter: z.enum(['late', 'week', 'open', 'paid']).optional() });
 
@@ -224,6 +229,32 @@ export class PayablesService {
       const paid = inst.paidCents + input.amountCents;
       const status = paid >= inst.amountCents + fees ? 'PAID' : 'PARTIAL';
       const paidAt = input.paidAt ? new Date(input.paidAt) : new Date();
+
+      // "Dinheiro do caixa": sai da gaveta → movimento na sessão aberta (entra no dinheiro esperado do fechamento).
+      let cashSessionId: string | null = null;
+      if (input.method === 'CASH') {
+        const session = input.sessionId
+          ? await tx.cashSession.findUnique({ where: { id: input.sessionId } })
+          : actor.deviceId
+            ? await tx.cashSession.findFirst({ where: { deviceId: actor.deviceId, status: 'OPEN' }, orderBy: { openedAt: 'desc' } })
+            : null;
+        if (!session || session.status !== 'OPEN') throw badRequest(NO_OPEN_CASH_MESSAGE, 'NO_OPEN_CASH_SESSION');
+        await tx.$queryRaw`SELECT id FROM cash_sessions WHERE id = ${session.id}::uuid FOR UPDATE`;
+        const locked = await tx.cashSession.findUnique({ where: { id: session.id } });
+        if (!locked || locked.status !== 'OPEN') throw badRequest(NO_OPEN_CASH_MESSAGE, 'NO_OPEN_CASH_SESSION');
+        cashSessionId = session.id;
+        await tx.cashMovement.create({
+          data: {
+            id: randomUUID(),
+            sessionId: session.id,
+            type: 'PAYABLE_PAYMENT',
+            amountCents: input.amountCents,
+            reason: `Pagamento de conta: ${inst.payable.description} — parcela ${inst.number}/${inst.count}`.slice(0, 300),
+            userId: actor.id,
+            createdAt: new Date(),
+          },
+        });
+      }
       await tx.installmentPayment.create({
         data: {
           id: input.paymentId,
@@ -257,7 +288,7 @@ export class PayablesService {
           entity: 'payable_installment',
           entityId: installmentId,
           before: { paidCents: inst.paidCents, feesCents: inst.feesCents, status: inst.status },
-          after: { paidCents: paid, feesCents: fees, status, amountCents: input.amountCents, method: input.method },
+          after: { paidCents: paid, feesCents: fees, status, amountCents: input.amountCents, method: input.method, cashSessionId },
           ip: actor.ip,
         },
         tx,

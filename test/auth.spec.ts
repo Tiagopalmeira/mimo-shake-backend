@@ -52,9 +52,27 @@ describe('Auth, health e permissões', () => {
     expect(newCookie).not.toBe(s.cookie);
 
     await ctx.http().get('/auth/me').set({ Authorization: `Bearer ${r1.body.accessToken}` }).expect(200);
-    // reuso do cookie antigo → 401 e revoga a família
+    // o novo token é usado (cadeia avança) …
+    const r2 = await ctx.http().post('/auth/refresh').set('Cookie', newCookie).expect(200);
+    const cookie3 = ([] as string[]).concat(r2.headers['set-cookie']).find((c) => c.startsWith('rt='))!.split(';')[0];
+    // … e depois alguém reapresenta o cookie antigo → 401 e revoga a família
+    const reused = await ctx.http().post('/auth/refresh').set('Cookie', s.cookie).expect(401);
+    expect(reused.body.code).toBe('REFRESH_REUSED');
+    await ctx.http().post('/auth/refresh').set('Cookie', cookie3).expect(401);
+  });
+
+  it('resposta do refresh perdida (rede caiu): reapresentar o cookie anterior logo depois NÃO derruba a sessão', async () => {
+    const s = await login(ctx);
+    // 1ª rotação: o servidor girou o token, mas o aparelho nunca recebeu o Set-Cookie
+    await ctx.http().post('/auth/refresh').set('Cookie', s.cookie).expect(200);
+    // o aparelho tenta de novo com o cookie que ainda tem → continua a cadeia
+    const retry = await ctx.http().post('/auth/refresh').set('Cookie', s.cookie).expect(200);
+    expect(retry.body.accessToken).toEqual(expect.any(String));
+    const next = ([] as string[]).concat(retry.headers['set-cookie']).find((c) => c.startsWith('rt='))!.split(';')[0];
+    await ctx.http().post('/auth/refresh').set('Cookie', next).expect(200);
+    // fora da janela de tolerância é tratado como reuso
+    await ctx.prisma.refreshToken.updateMany({ where: { userId: s.userId, deviceId: s.deviceId, revokedAt: { not: null } }, data: { revokedAt: new Date(Date.now() - 10 * 60_000) } });
     await ctx.http().post('/auth/refresh').set('Cookie', s.cookie).expect(401);
-    await ctx.http().post('/auth/refresh').set('Cookie', newCookie).expect(401);
   });
 
   it('logout revoga o refresh token', async () => {

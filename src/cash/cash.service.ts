@@ -36,7 +36,14 @@ export const cashClosePayload = z.object({
 });
 
 /** Sinal de cada tipo de movimento no dinheiro esperado na gaveta. */
-const CASH_SIGN: Record<CashMovementType, number> = { OPENING: 1, SALE: 1, SUPRIMENTO: 1, SANGRIA: -1, REFUND: -1 };
+export const CASH_SIGN: Record<CashMovementType, number> = {
+  OPENING: 1,
+  SALE: 1,
+  SUPRIMENTO: 1,
+  SANGRIA: -1,
+  REFUND: -1,
+  PAYABLE_PAYMENT: -1,
+};
 
 type SessionWithDevice = CashSession & { device: Device };
 
@@ -47,7 +54,7 @@ export class CashService {
     private readonly audit: AuditService,
   ) {}
 
-  /** Dinheiro esperado = abertura + vendas em dinheiro (líquidas de troco) + suprimentos − sangrias − estornos. */
+  /** Dinheiro esperado = abertura + vendas em dinheiro (líquidas de troco) + suprimentos − sangrias − estornos − contas pagas com dinheiro do caixa. */
   async expectedCash(db: Tx | PrismaService, sessionId: string): Promise<number> {
     const groups = await db.cashMovement.groupBy({ by: ['type'], where: { sessionId }, _sum: { amountCents: true } });
     return groups.reduce((acc, g) => acc + CASH_SIGN[g.type] * (g._sum.amountCents ?? 0), 0);

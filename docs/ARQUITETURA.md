@@ -191,6 +191,14 @@ Online, o PDV também valida estoque antes de finalizar, conforme a mesma polít
 3. **Login offline:** só para usuários que já logaram online **naquele dispositivo**;
    valida pelo verificador. Validade máxima configurável (proposta: 72h desde o
    último login online). Depois disso, exige conexão.
+   **Sessão local:** quem entrou (online ou offline) e não tocou em "Sair" reabre o
+   app sem internet direto na tela em que estava, sem digitar a senha, enquanto
+   valer `offlineSessionHours` desde o último login/refresh online. Sem rede, com
+   timeout ou 5xx o app **nunca** pede senha: as operações ficam na fila. Ao voltar
+   a conexão o refresh é silencioso; só se o servidor recusar o refresh (401) aparece
+   um aviso não bloqueante ("Entrar de novo") — o PDV segue vendendo e carrinho,
+   fila e caixa ficam intactos. O servidor tolera reapresentar o refresh anterior
+   por 3 min quando a resposta da rotação se perdeu na rede.
 4. **Troca de operador no caixa:** PIN curto por usuário (verificador local
    separado), com bloqueio após 5 tentativas.
 5. Permissões ficam em cache local para a UI, mas **toda operação é revalidada no

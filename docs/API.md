@@ -27,7 +27,7 @@ PaymentMethod      = CASH | PIX | DEBIT | CREDIT
 PayableMethod      = PIX | CASH | TRANSFER | BOLETO
 StockMovementType  = PURCHASE_IN | MANUAL_IN | SALE_OUT | LOSS | COUNT_ADJUST | REVERSAL
 StockMovementStatus= APPLIED | PENDING_REVIEW
-CashMovementType   = OPENING | SALE | SANGRIA | SUPRIMENTO | REFUND
+CashMovementType   = OPENING | SALE | SANGRIA | SUPRIMENTO | REFUND | PAYABLE_PAYMENT   // PAYABLE_PAYMENT = conta paga com dinheiro da gaveta
 CashSessionStatus  = OPEN | CLOSED
 SaleStatus         = COMPLETED | CANCELLED
 OpResultStatus     = ACCEPTED | REJECTED | CONFLICT     // reenvio devolve o resultado original + "duplicate": true
@@ -69,6 +69,9 @@ Se `deviceId` existe e está `ACTIVE`, é reutilizado; se não existe, é criado
 Dispositivo `REVOKED` → 403 `DEVICE_REVOKED`.
 
 `POST /auth/refresh` (cookie) → `{ accessToken, user }` · `POST /auth/logout` → 204 · `GET /auth/me` → `User`
+Refresh rotativo: reapresentar um token já rotacionado revoga a família (401 `REFRESH_REUSED`), **exceto** dentro de
+3 min da rotação e se o sucessor ainda não foi usado (a resposta anterior se perdeu na rede): aí a cadeia continua a partir do sucessor.
+Cliente: só 401/403 do refresh significam sessão perdida; rede, timeout, 5xx e 429 são falhas passageiras (nunca pedem senha).
 
 ```
 User   = { id, name, email, role, permissions: string[], active }
@@ -78,7 +81,10 @@ Device = { id, name, code, status: "ACTIVE"|"REVOKED", lastSeenAt }
 ## Usuários (`users.manage`)
 
 `GET /users` → `User[]` · `POST /users` `{ name, email, password, role, pin? }` · `PATCH /users/:id` `{ name?, role?, active?, password?, pin? }`
-PIN: 4–6 dígitos.
+Senha: mínimo 8 caracteres. PIN: 4–6 dígitos.
+Regras (403 com mensagem em pt-BR): só um ADMIN cria usuário ADMIN, muda o perfil de alguém para/de ADMIN, ou altera
+(nome, senha, PIN, ativo, perfil) um ADMIN — código `ADMIN_ONLY`; ninguém muda o próprio perfil (`SELF_ROLE_CHANGE`) nem se
+desativa (`SELF_DEACTIVATE`); nunca fica sem ADMIN ativo (400 `LAST_ADMIN`).
 
 ## Configurações
 
@@ -192,8 +198,9 @@ Regras do servidor em `sale.create`:
 `GET /cash/sessions/:id/summary` → 
 ```
 { session: CashSession, salesCount, salesByMethod: { CASH, PIX, DEBIT, CREDIT }, discountsCents, discountsCount,
-  movements: [{ id, type, amountCents, reason, userName, createdAt }],
+  movements: [{ id, type, amountCents, reason, userName, createdAt }],   // inclui PAYABLE_PAYMENT
   expectedCashCents | null  // null para CASHIER enquanto OPEN (contagem às cegas)
+                            // = abertura + vendas em dinheiro + suprimentos − sangrias − estornos − PAYABLE_PAYMENT
 }
 CashSession = { id, registerName, deviceId, deviceCode, openedById, openedByName, openedAt, openingCents, status,
                 closedAt, countedCashCents, expectedCashCents, differenceCents, justification }
@@ -205,8 +212,12 @@ CashSession = { id, registerName, deviceId, deviceCode, openedById, openedByName
 `GET /payables?filter=late|week|open|paid` → `Installment[]`
 `POST /payables` `{ id, supplierId?, supplierName?, description, totalCents, firstDueDate: "YYYY-MM-DD", installments }`
 — divide em parcelas mensais; o centavo residual vai na última. **Não** gera saída financeira.
-`POST /payables/installments/:id/payments` `{ paymentId, amountCents, feesCents, method: PayableMethod, paidAt? }`
+`POST /payables/installments/:id/payments` `{ paymentId, amountCents, feesCents, method: PayableMethod, paidAt?, sessionId? }`
 — `feesCents` (juros/multa) soma ao devido; gera `FinancialTransaction` OUT; `amountCents` ≤ aberto + fees.
+— `method: "CASH"` ("Dinheiro do caixa") sai da gaveta: exige sessão de caixa `OPEN` (`sessionId` enviado pelo cliente ou,
+sem ele, a sessão aberta do aparelho do token) e cria `CashMovement` `PAYABLE_PAYMENT` (`reason` "Pagamento de conta: …"),
+que é descontado do dinheiro esperado e aparece nos movimentos do caixa. Sem sessão aberta → 400 `NO_OPEN_CASH_SESSION`
+("…Abra o caixa ou escolha outra forma de pagamento.").
 ```
 Installment = { id, payableId, supplierName, description, number, count, dueDate, amountCents, feesCents,
                 paidCents, openCents, status: "OPEN"|"PARTIAL"|"PAID", daysToDue, payments: [{ id, amountCents, method, paidAt, userName }] }
@@ -216,9 +227,13 @@ Installment = { id, payableId, supplierName, description, number, count, dueDate
 ## Relatórios (`reports.view`)
 
 `GET /reports/dashboard?period=today|week|month` →
+Períodos (fuso America/Sao_Paulo): `today` = hoje até agora × ontem até o mesmo horário; `week` = **últimos 7 dias incluindo hoje**
+× os 7 dias anteriores (até o mesmo horário); `month` = mês até agora × do dia 1 do mês anterior até o mesmo dia/horário.
 ```
-{ period, label,
-  kpis: { revenueCents, salesCount, avgTicketCents, receivedCents, expensesPaidCents, cashDiffCents, revenueChangePct },
+{ period, label,            // ex.: "Últimos 7 dias (24/11 a 30/11)", "Novembro de 2026 (até 30/11)"
+  compareLabel,             // ex.: "vs. 7 dias anteriores (17/11 a 23/11)"
+  kpis: { revenueCents, salesCount, avgTicketCents, receivedCents, expensesPaidCents, cashDiffCents, revenueChangePct,
+          previousRevenueCents },   // faturamento do período de comparação (0 = sem base para %)
   chart: { title, unit: "count"|"cents", points: [{ label, value }] },
   paymentMix: [{ method, cents, pct }],
   topProducts: [{ name, qtyLabel, cents }],
@@ -237,8 +252,11 @@ Installment = { id, payableId, supplierName, description, number, count, dueDate
   byProduct: [{ name, qtyLabel, cents, costCents, marginPct }],
   byOperator: [{ name, salesCount, cents, cancellations, discountsCents }],
   payments: [{ method, cents, pct }],
-  toBuy: [{ productId, name, quantityLabel, daysLeft }] }
+  toBuy: [{ productId, name, quantityLabel, daysLeft, stockQuantity, stockLabel }] }
 ```
+`toBuy.daysLeft`: cobertura do saldo em dias pelo consumo médio de 28 dias, com 1 casa decimal (arredondada para baixo;
+0,9 = acaba hoje, ainda tem estoque); `0` só com saldo ≤ 0; `null` sem consumo. `stockQuantity` = saldo atual (unidade base).
+Textos (`insights`, `positives`, descrições de conflito) usam números em pt-BR (`65,8%`, `1.348`).
 Regras de insights (determinísticas, sem IA): estoque zerado no dia com vendas perdidas estimadas pela média das 4 semanas;
 concentração no pico (≥35% das vendas em 2h); queda do peso médio do self-service vs 4 semanas; variação com poucas vendas em 7 dias;
 diferenças de caixa no mês; cancelamentos por operador; descontos acima da média; descontos reprovados.

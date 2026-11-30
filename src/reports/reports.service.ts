@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { PaymentMethod, Prisma, Unit } from '@prisma/client';
-import { changePct, formatBRL, pct, qtyLabel } from '../common/money';
+import { changePct, formatBRL, formatNumber, formatPct, pct, qtyLabel } from '../common/money';
 import {
   addDays,
   addMonthsClamped,
@@ -38,6 +38,12 @@ export interface Insight {
 }
 
 export type DashboardPeriod = 'today' | 'week' | 'month';
+
+/** Dias de cobertura do saldo pelo consumo diário, com 1 casa decimal (para baixo, nunca superestima). */
+export function coverageDays(quantity: number, dailyUse: number): number {
+  if (quantity <= 0) return 0;
+  return Math.max(0, Math.floor((quantity / dailyUse) * 10 + 1e-9) / 10);
+}
 
 const itemName = (i: ReportSale['items'][number]) => (i.variant?.size ? `${i.product.name} ${i.variant.size.name}` : i.product.name);
 const itemNet = (i: ReportSale['items'][number]) => i.totalCents - i.discountCents;
@@ -128,30 +134,43 @@ export class ReportsService {
 
   // ================================================================== dashboard
 
-  async dashboard(period: DashboardPeriod) {
-    const now = new Date();
+  async dashboard(period: DashboardPeriod, now: Date = new Date()) {
     const today = businessDate(now);
+    const now0 = startOfBusinessDay(today);
+    const elapsedToday = now.getTime() - now0.getTime();
     let startDate: string;
     let prevStartDate: string;
+    /** dia (do período anterior) equivalente a "hoje": a comparação vai até o mesmo horário desse dia */
+    let prevEndDate: string;
     let label: string;
+    let compareLabel: string;
     if (period === 'today') {
       startDate = today;
       prevStartDate = addDays(today, -1);
+      prevEndDate = prevStartDate;
       label = `Hoje, ${formatDayMonth(today)}`;
+      compareLabel = 'vs. ontem até o mesmo horário';
     } else if (period === 'week') {
-      startDate = addDays(today, -((weekday(today) + 6) % 7)); // segunda-feira
+      // Últimos 7 dias incluindo hoje × os 7 dias anteriores (mesmo horário no último dia).
+      startDate = addDays(today, -6);
       prevStartDate = addDays(startDate, -7);
-      label = `Semana de ${formatDayMonth(startDate)} a ${formatDayMonth(addDays(startDate, 6))}`;
+      prevEndDate = addDays(today, -7);
+      label = `Últimos 7 dias (${formatDayMonth(startDate)} a ${formatDayMonth(today)})`;
+      compareLabel = `vs. 7 dias anteriores (${formatDayMonth(prevStartDate)} a ${formatDayMonth(prevEndDate)})`;
     } else {
+      // Mês até hoje × o mesmo trecho do mês anterior (dia 1 até o mesmo dia/horário).
       startDate = `${today.slice(0, 8)}01`;
       prevStartDate = addMonthsClamped(startDate, -1);
+      prevEndDate = addMonthsClamped(today, -1);
       const months = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
-      label = `${months[Number(today.slice(5, 7)) - 1][0].toUpperCase()}${months[Number(today.slice(5, 7)) - 1].slice(1)} de ${today.slice(0, 4)}`;
+      const m = months[Number(today.slice(5, 7)) - 1];
+      label = `${m[0].toUpperCase()}${m.slice(1)} de ${today.slice(0, 4)} (até ${formatDayMonth(today)})`;
+      compareLabel = `vs. ${formatDayMonth(prevStartDate)} a ${formatDayMonth(prevEndDate)}`;
     }
     const from = startOfBusinessDay(startDate);
     const to = now;
     const prevFrom = startOfBusinessDay(prevStartDate);
-    const prevTo = new Date(Math.min(prevFrom.getTime() + (to.getTime() - from.getTime()), from.getTime()));
+    const prevTo = new Date(Math.min(startOfBusinessDay(prevEndDate).getTime() + elapsedToday, from.getTime()));
 
     const [all, prevAll, fin, cash] = await Promise.all([this.sales(from, to), this.sales(prevFrom, prevTo), this.financial(from, to), this.cashDiff(from, to)]);
     const sales = all.filter((s) => s.status === 'COMPLETED');
@@ -195,7 +214,9 @@ export class ReportsService {
         expensesPaidCents: fin.expensesPaidCents,
         cashDiffCents: cash.diff,
         revenueChangePct: changePct(revenueCents, prevRevenue),
+        previousRevenueCents: prevRevenue,
       },
+      compareLabel,
       chart,
       paymentMix: this.paymentMix(sales),
       topProducts: this.byProduct(sales)
@@ -276,7 +297,7 @@ export class ReportsService {
     const positives: string[] = [];
     const wd = WEEKDAY_LONG[weekday(date)];
     if (sales.length && lwRevenue && revenueCents > lwRevenue) {
-      positives.push(`Faturamento ${changePct(revenueCents, lwRevenue)}% acima do mesmo dia da semana passada (${wd}).`);
+      positives.push(`Faturamento ${formatPct(changePct(revenueCents, lwRevenue))} acima do mesmo dia da semana passada (${wd}).`);
     }
     if (sales.length && lwAvg && avgTicketCents > lwAvg) positives.push(`Ticket médio subiu ${formatBRL(avgTicketCents - lwAvg)} em relação à semana passada.`);
     const closedToday = await this.prisma.cashSession.count({ where: { status: 'CLOSED', closedAt: { gte: from, lt: to } } });
@@ -284,7 +305,7 @@ export class ReportsService {
     if (closedToday > 0 && closedWithDiff === 0) positives.push('Caixa fechado sem diferença.');
     if (sales.length && cancelled.length === 0) positives.push('Nenhum cancelamento no dia.');
     const margin = pct(grossProfitCents, revenueCents);
-    if (revenueCents > 0 && margin >= 60) positives.push(`Margem bruta saudável: ${margin}%.`);
+    if (revenueCents > 0 && margin >= 60) positives.push(`Margem bruta saudável: ${formatPct(margin)}.`);
 
     return {
       date,
@@ -308,7 +329,14 @@ export class ReportsService {
       byProduct: this.byProduct(sales),
       byOperator,
       payments: this.paymentMix(sales),
-      toBuy: toBuy.map((t) => ({ productId: t.productId, name: t.name, quantityLabel: t.quantityLabel, daysLeft: t.daysLeft })),
+      toBuy: toBuy.map((t) => ({
+        productId: t.productId,
+        name: t.name,
+        quantityLabel: t.quantityLabel,
+        daysLeft: t.daysLeft,
+        stockQuantity: t.quantity,
+        stockLabel: qtyLabel(t.quantity, t.unit),
+      })),
     };
   }
 
@@ -332,7 +360,8 @@ export class ReportsService {
     for (const p of products) {
       const qty = p.balance?.quantity ?? 0;
       const daily = avg.get(p.id) ?? 0;
-      const daysLeft = daily > 0 ? Math.max(0, Math.floor(qty / daily)) : qty <= 0 ? 0 : null;
+      // Cobertura em dias com 1 casa (arredondada para baixo): 0,9 dia ≠ zerado. Saldo ≤ 0 → 0.
+      const daysLeft = qty <= 0 ? 0 : daily > 0 ? coverageDays(qty, daily) : null;
       const low = (p.minStock > 0 && qty <= p.minStock) || (daysLeft !== null && daysLeft <= 3 && daily > 0);
       if (!low) continue;
       const target = Math.max(p.minStock * 2, Math.ceil(daily * 7));
@@ -429,9 +458,9 @@ export class ReportsService {
         out.push({
           severity: 'MEDIUM',
           title: 'Vendas concentradas no pico',
-          evidence: `${share}% das vendas (${best} de ${d.sales.length}) aconteceram entre ${bestHour}h e ${bestHour + 2}h.`,
+          evidence: `${formatPct(share)} das vendas (${formatNumber(best)} de ${formatNumber(d.sales.length)}) aconteceram entre ${bestHour}h e ${bestHour + 2}h.`,
           action: 'Reforce a equipe e deixe copos, sorvete e troco preparados antes desse horário.',
-          metric: `${share}%`,
+          metric: formatPct(share),
         });
       }
     }
@@ -448,9 +477,9 @@ export class ReportsService {
         out.push({
           severity: drop >= 20 ? 'HIGH' : 'MEDIUM',
           title: 'Peso médio do self-service caiu',
-          evidence: `Peso médio de ${Math.round(avgToday)} g no dia contra ${Math.round(avgHist)} g nas 4 semanas anteriores (−${drop}%).`,
+          evidence: `Peso médio de ${formatNumber(Math.round(avgToday), 0)} g no dia contra ${formatNumber(Math.round(avgHist), 0)} g nas 4 semanas anteriores (−${formatPct(drop)}).`,
           action: 'Confira a reposição do buffet, a variedade de sabores e a balança.',
-          metric: `−${drop}%`,
+          metric: `−${formatPct(drop)}`,
         });
       }
     }

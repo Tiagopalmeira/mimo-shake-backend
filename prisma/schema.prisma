@@ -67,6 +67,8 @@ enum CashMovementType {
   SANGRIA
   SUPRIMENTO
   REFUND
+  // conta a pagar quitada com dinheiro da gaveta (sai do dinheiro esperado)
+  PAYABLE_PAYMENT
 }
 
 enum CashSessionStatus {
