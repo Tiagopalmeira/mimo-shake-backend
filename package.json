@@ -5,7 +5,7 @@
   "description": "Mimo Shake — API do PDV + ERP (offline-first)",
   "license": "UNLICENSED",
   "engines": {
-    "node": ">=20"
+    "node": "22.x"
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
