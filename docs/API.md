@@ -108,6 +108,7 @@ Product = {
   flavors: [{ id, name, extraCents, baseSupplyId, sort, active }],   // baseSupplyId = sorvete base do sabor
   variants:[{ id, sizeId, flavorId, active, priceCents }],           // priceCents = size.priceCents + flavor.extraCents
   recipe:  [{ id, supplyId /* null = "sorvete do sabor" → flavor.baseSupplyId */, quantities: { [sizeId | "default"]: number } }]
+           // a chave do tamanho vendido vale; sem ela, vale "default" (ex.: tampa e canudo iguais em todo tamanho)
 }
 ProductInput = Product sem { version, updatedAt, variants[].priceCents }. Variantes: o servidor gera todas as combinações
 size×flavor (ou uma única com sizeId/flavorId null), preservando `id` e `active` das existentes pela chave (sizeId, flavorId);
@@ -144,6 +145,7 @@ Operation = { opId, type, createdAt, userId, payload }
 type "cash.open"     payload { sessionId, registerName, openingCents }
 type "cash.movement" payload { movementId, sessionId, type: "SANGRIA"|"SUPRIMENTO", amountCents, reason, approverId? }
 type "cash.close"    payload { sessionId, countedCashCents, checks: { pix, debit, credit }, justification?, approverId? }
+                     // checks = centavos de PIX/débito/crédito conferidos pelo operador (inteiros, não booleanos)
 type "sale.create"   payload {
   saleId, sessionId, localNumber,          // ex.: "T02-000184"
   items: [{ itemId, productId, variantId, quantity, unitPriceCents, totalCents, description }],
@@ -166,6 +168,8 @@ Regras do servidor em `sale.create`:
 5. Desconto acima do limite sem `approverId` válido → aceita + conflito `DISCOUNT_WITHOUT_APPROVAL`.
 6. Sessão de caixa já fechada → aceita + conflito `SALE_ON_CLOSED_SESSION`.
 7. Número global `YYYY-NNNNNN` atribuído pelo servidor, devolvido em `data.number`.
+   Resultado: `status: "ACCEPTED"`, `data: { saleId, number, conflicts: ConflictType[] }`. Com `conflicts` não vazio a venda
+   foi aceita com pendência (regras 2, 4, 5, 6): o aparelho a mostra como "aceita · precisa de decisão".
 
 `GET /sync/devices` (`sync.resolve`) → `[{ id, name, code, status, lastSeenAt, lastPushAt }]`
 `PATCH /sync/devices/:id` `{ status }` (revogar/reativar)
